@@ -3,6 +3,8 @@ import asyncio
 import tempfile
 import glob
 import logging
+import threading
+from flask import Flask
 
 from telegram import Update
 from telegram.ext import (
@@ -24,6 +26,19 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 download_lock = asyncio.Lock()
+
+# --- Render FREE ke liye Web Server ---
+web_app = Flask(__name__)
+
+@web_app.route('/')
+def home():
+    return "Bot is Running!"
+
+def run_web():
+    port = int(os.environ.get("PORT", 10000))
+    web_app.run(host="0.0.0.0", port=port)
+
+# --- Bot Code ---
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != OWNER_ID:
@@ -88,6 +103,8 @@ def main():
         raise ValueError("BOT_TOKEN environment variable missing!")
     if OWNER_ID == 0:
         raise ValueError("OWNER_ID environment variable missing!")
+    # Web Server chalu karo
+    threading.Thread(target=run_web, daemon=True).start()
     app = (Application.builder().token(BOT_TOKEN).connect_timeout(30).read_timeout(120).write_timeout(120).build())
     app.add_handler(CommandHandler("start", start))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_video))
