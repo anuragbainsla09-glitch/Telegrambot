@@ -25,7 +25,14 @@ MAX_SIZE = 49 * 1024 * 1024
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-download_lock = asyncio.Lock()
+# --- FIX 1: Ye 2 line add ki hai ---
+try:
+    asyncio.get_event_loop()
+except RuntimeError:
+    asyncio.set_event_loop(asyncio.new_event_loop())
+
+# --- FIX 2: Lock ko yaha nahi banaya, baad me banega ---
+download_lock = None
 
 # --- Render FREE ke liye Web Server ---
 web_app = Flask(__name__)
@@ -73,6 +80,10 @@ def download_video(url, folder):
     return filepath, info.get("title", "Downloaded Video")
 
 async def handle_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    global download_lock
+    # --- FIX 3: Lock ab yaha banega jab bot chal raha hoga ---
+    if download_lock is None:
+        download_lock = asyncio.Lock()
     user = update.effective_user
     message = update.message
     if user.id != OWNER_ID:
