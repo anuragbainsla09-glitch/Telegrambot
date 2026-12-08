@@ -4,6 +4,8 @@ import tempfile
 import glob
 import logging
 import threading
+import json
+import urllib.request
 from flask import Flask
 
 from telegram import Update
@@ -25,16 +27,13 @@ MAX_SIZE = 49 * 1024 * 1024
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# --- FIX 1: Ye 2 line add ki hai ---
 try:
     asyncio.get_event_loop()
 except RuntimeError:
     asyncio.set_event_loop(asyncio.new_event_loop())
 
-# --- FIX 2: Lock ko yaha nahi banaya, baad me banega ---
 download_lock = None
 
-# --- Render FREE ke liye Web Server ---
 web_app = Flask(__name__)
 
 @web_app.route('/')
@@ -44,8 +43,6 @@ def home():
 def run_web():
     port = int(os.environ.get("PORT", 10000))
     web_app.run(host="0.0.0.0", port=port)
-
-# --- Bot Code ---
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != OWNER_ID:
@@ -57,7 +54,44 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "🎬 I will download and send the video here."
     )
 
+def download_via_cobalt(url, folder):
+    # YouTube ke liye cookies-free tareeka - Cobalt API
+    data = json.dumps({
+        "url": url,
+        "videoQuality": "720",
+        "filenameStyle": "basic"
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        "https://api.cobalt.tools/api/json",
+        data=data,
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        method="POST"
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        result = json.loads(resp.read().decode("utf-8"))
+    dl_url = result.get("url")
+    if not dl_url:
+        raise Exception("Cobalt failed: " + str(result.get("text", "no url")))
+    filepath = os.path.join(folder, "cobalt_video.mp4")
+    req2 = urllib.request.Request(dl_url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req2, timeout=60) as r, open(filepath, "wb") as f:
+        while True:
+            chunk = r.read(8192)
+            if not chunk:
+                break
+            f.write(chunk)
+            if os.path.getsize(filepath) > MAX_SIZE:
+                raise Exception("Video is larger than 49 MB.")
+    return filepath
+
 def download_video(url, folder):
+    # YouTube hai to pehle Cobalt try karo
+    if "youtube.com" in url or "youtu.be" in url:
+        try:
+            filepath = download_via_cobalt(url, folder)
+            return filepath, "Downloaded Video"
+        except Exception as e:
+            logger.info(f"Cobalt failed, trying yt-dlp: {e}")
     options = {
         "format": "best[ext=mp4]/best",
         "outtmpl": os.path.join(folder, "%(title).80s-%(id)s.%(ext)s"),
@@ -68,6 +102,8 @@ def download_video(url, folder):
         "fragment_retries": 2,
         "quiet": True,
         "no_warnings": True,
+        "extractor_args": {"youtube": {"player_client": ["android", "web"]}},
+        "http_headers": {"User-Agent": "Mozilla/5.0 (Linux; Android 11; Pixel 5) AppleWebKit/537.36"},
     }
     with yt_dlp.YoutubeDL(options) as ydl:
         info = ydl.extract_info(url, download=True)
@@ -81,7 +117,6 @@ def download_video(url, folder):
 
 async def handle_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
     global download_lock
-    # --- FIX 3: Lock ab yaha banega jab bot chal raha hoga ---
     if download_lock is None:
         download_lock = asyncio.Lock()
     user = update.effective_user
@@ -114,7 +149,6 @@ def main():
         raise ValueError("BOT_TOKEN environment variable missing!")
     if OWNER_ID == 0:
         raise ValueError("OWNER_ID environment variable missing!")
-    # Web Server chalu karo
     threading.Thread(target=run_web, daemon=True).start()
     app = (Application.builder().token(BOT_TOKEN).connect_timeout(30).read_timeout(120).write_timeout(120).build())
     app.add_handler(CommandHandler("start", start))
